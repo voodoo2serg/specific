@@ -49,16 +49,22 @@ chmod 700 /etc/xray/voodoo /root/xray-client-links
 
 CLIENT_UUID="$(xray uuid)"
 KEY_PAIR="$(xray x25519)"
-PRIVATE_KEY="$(printf '%s\n' "$KEY_PAIR" | awk '/Private key:/ {print $3}')"
-PUBLIC_KEY="$(printf '%s\n' "$KEY_PAIR" | awk '/Public key:/ {print $3}')"
+# Xray >= 25.x prints "PrivateKey:" / "Password (PublicKey):"; older builds print
+# "Private key:" / "Public key:". Accept both, take the value after the last colon.
+PRIVATE_KEY="$(printf '%s\n' "$KEY_PAIR" | awk -F': ' '/^Private ?[Kk]ey: / {print $NF}')"
+PUBLIC_KEY="$(printf '%s\n' "$KEY_PAIR" | awk -F': ' '/^(Public key:|PublicKey:|Password.*:)/ {print $NF}')"
+if [ -z "$PRIVATE_KEY" ] || [ -z "$PUBLIC_KEY" ]; then
+  echo "Could not parse 'xray x25519' output:" >&2
+  printf '%s\n' "$KEY_PAIR" >&2
+  exit 1
+fi
 SHORT_ID="$(openssl rand -hex 8)"
 
-CLIENTS_JSON="$(jq -n --arg id "$CLIENT_UUID" --arg email "$CLIENT_NAME" '[{id:$id,flow:"xtls-rprx-vision",email:$email}]')"
+# -c: compact single-line JSON — multiline output breaks the sed substitution below.
+CLIENTS_JSON="$(jq -cn --arg id "$CLIENT_UUID" --arg email "$CLIENT_NAME" '[{id:$id,flow:"xtls-rprx-vision",email:$email}]')"
 
 if [ "$BLOCK_BITTORRENT" = "yes" ]; then
-  ROUTING_RULES_JSON='[
-    {"type":"field","protocol":["bittorrent"],"outboundTag":"block"}
-  ]'
+  ROUTING_RULES_JSON='[{"type":"field","protocol":["bittorrent"],"outboundTag":"block"}]'
 else
   ROUTING_RULES_JSON='[]'
 fi
@@ -86,14 +92,20 @@ REALITY_SHORT_ID="$SHORT_ID"
 META
 
 jq -n --arg name "$CLIENT_NAME" --arg uuid "$CLIENT_UUID" '[{name:$name,uuid:$uuid}]' > /etc/xray/voodoo/clients.json
-chmod 600 /etc/xray/voodoo/node.env /etc/xray/voodoo/clients.json /usr/local/etc/xray/config.json
+chmod 600 /etc/xray/voodoo/node.env /etc/xray/voodoo/clients.json
+# The stock xray.service runs as User=nobody, so the config must stay readable;
+# 600 root:root makes every restart fail with "permission denied".
+chmod 644 /usr/local/etc/xray/config.json
 
 systemctl enable xray
 systemctl restart xray
 
-ufw allow "${SSH_PORT}/tcp" || true
-ufw allow "${XRAY_PORT}/tcp" || true
-ufw --force enable || true
+# UFW on a shared server cuts off every other service; opt out with ENABLE_UFW=no.
+if [ "${ENABLE_UFW:-yes}" = "yes" ]; then
+  ufw allow "${SSH_PORT}/tcp" || true
+  ufw allow "${XRAY_PORT}/tcp" || true
+  ufw --force enable || true
+fi
 
 echo "Installed node: $NODE_NAME ($NODE_ROLE)"
 echo "Server: $SERVER_HOST:$XRAY_PORT"

@@ -26,7 +26,8 @@ TMP="$(mktemp)"
 jq --arg id "$NEW_UUID" --arg email "$CLIENT_NAME" \
   '.inbounds[0].settings.clients += [{id:$id,flow:"xtls-rprx-vision",email:$email}]' \
   "$CONFIG" > "$TMP"
-install -m 600 "$TMP" "$CONFIG"
+# xray.service runs as User=nobody: 600 root:root breaks the restart below.
+install -m 644 "$TMP" "$CONFIG"
 rm -f "$TMP"
 
 TMP="$(mktemp)"
